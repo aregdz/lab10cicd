@@ -1,0 +1,63 @@
+name: Lab 10 - Deploy to Test Stand
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test-python
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v
+
+  deploy:
+    name: deploy-test-stand
+    needs: test
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Check Docker Compose
+        run: docker compose -f docker-compose.test.yml config
+      - name: Build test application image
+        run: docker compose -f docker-compose.test.yml build
+      - name: Deploy application to test stand
+        run: |
+          docker compose -f docker-compose.test.yml up -d --wait --wait-timeout 90
+          docker compose -f docker-compose.test.yml ps
+      - name: Check HTTP endpoints (smoke test)
+        run: bash scripts/smoke-test.sh
+      - name: Check container logs
+        run: |
+          docker compose -f docker-compose.test.yml logs --no-color --tail=40 web
+          docker compose -f docker-compose.test.yml ps
+      - name: Save test stand logs
+        if: always()
+        run: |
+          mkdir -p reports
+          docker compose -f docker-compose.test.yml logs --no-color > reports/container.log 2>&1 || true
+          docker compose -f docker-compose.test.yml ps > reports/containers.txt 2>&1 || true
+          cp /tmp/lab10-health.json reports/health.json 2>/dev/null || true
+          cp /tmp/lab10-home.json reports/home.json 2>/dev/null || true
+      - name: Upload deployment report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-stand-report
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Stop the temporary test stand
+        if: always()
+        run: docker compose -f docker-compose.test.yml down --remove-orphans
